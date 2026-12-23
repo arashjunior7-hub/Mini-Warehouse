@@ -11,6 +11,7 @@
     {% endif %}
 
     <form action="/add-user" method="POST" accept-charset="UTF-8" style="text-align: right;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div style="margin-bottom: 15px;">
             <label for="username">نام کاربری:</label><br>
             <input type="text" id="username" name="username" required style="width: 100%; padding: 8px;">

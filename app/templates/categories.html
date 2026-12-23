@@ -10,8 +10,8 @@
         <p style="color: red; text-align: center; font-weight: bold; margin-bottom: 15px;">{{ error }}</p>
     {% endif %}
 
-    <!-- فرم افزودن دسته‌بندی -->
     <form action="/categories" method="POST" accept-charset="UTF-8" style="margin-bottom: 30px; text-align: right;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div style="margin-bottom: 10px;">
             <label for="name">نام دسته‌بندی:</label><br>
             <input type="text" id="name" name="name" required style="width: 100%; padding: 8px;">
@@ -25,7 +25,6 @@
 
     <hr>
 
-    <!-- لیست دسته‌بندی‌ها -->
     <h3>لیست دسته‌بندی‌ها</h3>
     {% if categories %}
         <table style="width: 100%; border-collapse: collapse; margin-top: 15px; text-align: right;">

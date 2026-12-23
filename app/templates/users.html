@@ -37,6 +37,7 @@
                     </td>
                     <td style="padding: 10px; border-bottom: 1px solid #ecf0f1;">
                         <form action="/toggle-user-status/{{ user.Id }}" method="POST" style="display: inline;">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                             <button type="submit" style="padding: 5px 10px; border: none; border-radius: 3px; cursor: pointer; background-color: {% if user.IsActive %}#e67e22{% else %}#27ae60{% endif %}; color: white;">
                                 {% if user.IsActive %}غیرفعال کردن{% else %}فعال کردن{% endif %}
                             </button>
@@ -44,6 +45,7 @@
                         
                         {% if user.Id|string != current_user_id %}
                             <form action="/delete-user/{{ user.Id }}" method="POST" style="display: inline;" onsubmit="return confirm('آیا از حذف این کاربر مطمئن هستید؟');">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                                 <button type="submit" style="padding: 5px 10px; border: none; border-radius: 3px; cursor: pointer; background-color: #c0392b; color: white;">حذف</button>
                             </form>
                         {% endif %}

@@ -11,6 +11,7 @@
     <button id="scan-btn" style="width: 100%; padding: 10px; background-color: #3498db; color: white; border: none; border-radius: 5px; cursor: pointer; margin-bottom: 15px;">📷 اسکن بارکد</button>
 
     <form action="/inventory-action/{{ product.Id }}/{{ action_type }}" method="POST" accept-charset="UTF-8" style="text-align: right;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div style="margin-bottom: 15px;">
             <label for="quantity">تعداد ({{ product.Unit }}):</label><br>
             <input type="number" id="quantity" name="quantity" required min="1" style="width: 100%; padding: 8px;">

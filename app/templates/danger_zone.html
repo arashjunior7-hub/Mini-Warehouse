@@ -12,6 +12,7 @@
     {% endif %}
 
     <form action="/danger-zone/confirm" method="POST" style="text-align: right; margin-top: 30px;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <p><strong>حذف کامل همه محصولات:</strong> این عملیات همه محصولات موجود در انبار را حذف (Soft Delete) می‌کند.</p>
         <div style="margin-bottom: 15px;">
             <label for="password">برای ادامه، رمز عبور ادمین را وارد کنید:</label><br>

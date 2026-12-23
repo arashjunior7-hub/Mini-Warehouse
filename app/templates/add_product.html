@@ -11,6 +11,7 @@
     {% endif %}
 
     <form action="/add-product" method="POST" accept-charset="UTF-8" style="text-align: right;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div style="margin-bottom: 15px;">
             <label for="name">نام محصول:</label><br>
             <input type="text" id="name" name="name" required style="width: 100%; padding: 8px;">

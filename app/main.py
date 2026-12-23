@@ -17,6 +17,9 @@ import csv
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from sqlalchemy import or_, and_
+from fastapi_csrf_protect import CsrfProtect
+from fastapi_csrf_protect.exceptions import CsrfProtectError
+from pydantic_settings import BaseSettings
 
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
@@ -36,10 +39,32 @@ app = FastAPI(title="Mini Warehouse System", version="2.0.0")
 secret_key = os.getenv("SECRET_KEY")
 if not secret_key:
     raise ValueError("SECRET_KEY environment variable is not set! Please check your .env file.")
-app.add_middleware(SessionMiddleware, secret_key=secret_key)
 
+# --- تنظیمات Templates (قبل از CSRF handler) ---
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
+
+# --- CSRF Configuration ---
+class CsrfSettings(BaseSettings):
+    secret_key: str = secret_key
+    cookie_samesite: str = "lax"
+    cookie_secure: bool = False
+
+@CsrfProtect.load_config
+def get_csrf_config():
+    return CsrfSettings()
+
+csrf = CsrfProtect()
+
+@app.exception_handler(CsrfProtectError)
+async def csrf_protect_exception_handler(request: Request, exc: CsrfProtectError):
+    return templates.TemplateResponse(
+        request=request, name="error.html",
+        context={"status_code": 403, "error_title": "خطای امنیتی", "error_message": "درخواست شما نامعتبر است (CSRF). لطفاً صفحه را رفرش کنید و دوباره تلاش کنید."},
+        status_code=403
+    )
+
+app.add_middleware(SessionMiddleware, secret_key=secret_key)
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -80,7 +105,7 @@ def jalali_to_gregorian(jalali_str):
             gd -= sal_a[gm]
             gm += 1
         return datetime(gy, gm, gd)
-    except:
+    except (ValueError, TypeError, IndexError):
         return None
 
 @app.get("/", response_class=HTMLResponse)
@@ -89,17 +114,27 @@ async def read_root(request: Request):
 
 @app.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request):
-    return templates.TemplateResponse(request=request, name="login.html", context={})
+    csrf_token, signed_token = csrf.generate_csrf_tokens()
+    response = templates.TemplateResponse(request=request, name="login.html", context={"csrf_token": csrf_token})
+    csrf.set_csrf_cookie(signed_token, response)
+    return response
 
 @app.post("/login", response_class=HTMLResponse)
 async def login_submit(request: Request, username: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
+    await csrf.validate_csrf(request)
     user = db.query(User).filter(User.Username == username).first()
     
     if not user or not pwd_context.verify(password, user.PasswordHash):
-        return templates.TemplateResponse(request=request, name="login.html", context={"error": "نام کاربری یا رمز عبور اشتباه است!"})
+        csrf_token, signed_token = csrf.generate_csrf_tokens()
+        response = templates.TemplateResponse(request=request, name="login.html", context={"error": "نام کاربری یا رمز عبور اشتباه است!", "csrf_token": csrf_token})
+        csrf.set_csrf_cookie(signed_token, response)
+        return response
     
     if not user.IsActive:
-        return templates.TemplateResponse(request=request, name="login.html", context={"error": "حساب کاربری شما غیرفعال شده است. با مدیر سیستم تماس بگیرید."})
+        csrf_token, signed_token = csrf.generate_csrf_tokens()
+        response = templates.TemplateResponse(request=request, name="login.html", context={"error": "حساب کاربری شما غیرفعال شده است. با مدیر سیستم تماس بگیرید.", "csrf_token": csrf_token})
+        csrf.set_csrf_cookie(signed_token, response)
+        return response
     
     request.session["user_id"] = str(user.Id)
     request.session["username"] = user.Username
@@ -141,7 +176,8 @@ async def dashboard_page(request: Request, page: int = 1, search: str = "", db: 
     chart_labels = [p.Name for p in all_products]
     chart_data = [p.Quantity for p in all_products]
     
-    return templates.TemplateResponse(
+    csrf_token, signed_token = csrf.generate_csrf_tokens()
+    response = templates.TemplateResponse(
         request=request, 
         name="dashboard.html", 
         context={
@@ -153,19 +189,26 @@ async def dashboard_page(request: Request, page: int = 1, search: str = "", db: 
             "role": request.session.get("role"),
             "low_stock_count": low_stock_count,
             "chart_labels": chart_labels,
-            "chart_data": chart_data
+            "chart_data": chart_data,
+            "csrf_token": csrf_token
         }
     )
+    csrf.set_csrf_cookie(signed_token, response)
+    return response
 
 @app.get("/categories", response_class=HTMLResponse)
 async def categories_page(request: Request, db: Session = Depends(get_db)):
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     categories = db.query(Category).all()
-    return templates.TemplateResponse(request=request, name="categories.html", context={"categories": categories})
+    csrf_token, signed_token = csrf.generate_csrf_tokens()
+    response = templates.TemplateResponse(request=request, name="categories.html", context={"categories": categories, "csrf_token": csrf_token})
+    csrf.set_csrf_cookie(signed_token, response)
+    return response
 
 @app.post("/categories", response_class=HTMLResponse)
 async def add_category_submit(request: Request, name: str = Form(...), description: str = Form(None), db: Session = Depends(get_db)):
+    await csrf.validate_csrf(request)
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
@@ -187,21 +230,34 @@ async def users_page(request: Request, db: Session = Depends(get_db), admin: boo
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     users = db.query(User).all()
-    return templates.TemplateResponse(request=request, name="users.html", context={"users": users, "current_user_id": request.session.get("user_id")})
+    csrf_token, signed_token = csrf.generate_csrf_tokens()
+    response = templates.TemplateResponse(request=request, name="users.html", context={"users": users, "current_user_id": request.session.get("user_id"), "csrf_token": csrf_token})
+    csrf.set_csrf_cookie(signed_token, response)
+    return response
 
 @app.get("/add-user", response_class=HTMLResponse)
 async def add_user_page(request: Request, admin: bool = Depends(require_admin)):
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
-    return templates.TemplateResponse(request=request, name="add_user.html", context={})
+    csrf_token, signed_token = csrf.generate_csrf_tokens()
+    response = templates.TemplateResponse(request=request, name="add_user.html", context={"csrf_token": csrf_token})
+    csrf.set_csrf_cookie(signed_token, response)
+    return response
 
 @app.post("/add-user", response_class=HTMLResponse)
 async def add_user_submit(
     request: Request, username: str = Form(...), password: str = Form(...), 
     role: str = Form(...), db: Session = Depends(get_db), admin: bool = Depends(require_admin)
 ):
+    await csrf.validate_csrf(request)
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
+    
+    if role not in ["admin", "staff"]:
+        return templates.TemplateResponse(
+            request=request, name="add_user.html", 
+            context={"error": "نقش انتخاب شده نامعتبر است. فقط admin یا staff مجاز است."}
+        )
     
     hashed_password = pwd_context.hash(password)
     new_user = User(Username=username, PasswordHash=hashed_password, Role=role, IsActive=True)
@@ -220,6 +276,7 @@ async def add_user_submit(
 
 @app.post("/toggle-user-status/{user_id}")
 async def toggle_user_status(request: Request, user_id: str, db: Session = Depends(get_db), admin: bool = Depends(require_admin)):
+    await csrf.validate_csrf(request)
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
@@ -236,6 +293,7 @@ async def toggle_user_status(request: Request, user_id: str, db: Session = Depen
 
 @app.post("/delete-user/{user_id}")
 async def delete_user(request: Request, user_id: str, db: Session = Depends(get_db), admin: bool = Depends(require_admin)):
+    await csrf.validate_csrf(request)
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
@@ -262,7 +320,10 @@ async def add_product_page(request: Request, db: Session = Depends(get_db)):
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     categories = db.query(Category).all()
-    return templates.TemplateResponse(request=request, name="add_product.html", context={"categories": categories})
+    csrf_token, signed_token = csrf.generate_csrf_tokens()
+    response = templates.TemplateResponse(request=request, name="add_product.html", context={"categories": categories, "csrf_token": csrf_token})
+    csrf.set_csrf_cookie(signed_token, response)
+    return response
 
 @app.post("/add-product", response_class=HTMLResponse)
 async def add_product_submit(
@@ -270,6 +331,7 @@ async def add_product_submit(
     unit: str = Form(...), quantity: int = Form(..., ge=0), min_stock: int = Form(..., ge=0), 
     location: str = Form(None), db: Session = Depends(get_db)
 ):
+    await csrf.validate_csrf(request)
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
@@ -304,7 +366,10 @@ async def edit_product_page(request: Request, product_id: str, db: Session = Dep
         raise HTTPException(status_code=404, detail="محصول پیدا نشد")
     
     categories = db.query(Category).all()
-    return templates.TemplateResponse(request=request, name="edit_product.html", context={"product": product, "categories": categories})
+    csrf_token, signed_token = csrf.generate_csrf_tokens()
+    response = templates.TemplateResponse(request=request, name="edit_product.html", context={"product": product, "categories": categories, "csrf_token": csrf_token})
+    csrf.set_csrf_cookie(signed_token, response)
+    return response
 
 @app.post("/edit-product/{product_id}", response_class=HTMLResponse)
 async def edit_product_submit(
@@ -312,6 +377,7 @@ async def edit_product_submit(
     category_id: str = Form(None), unit: str = Form(...), min_stock: int = Form(..., ge=0), 
     location: str = Form(None), db: Session = Depends(get_db)
 ):
+    await csrf.validate_csrf(request)
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
@@ -342,6 +408,7 @@ async def edit_product_submit(
 
 @app.post("/delete-product/{product_id}")
 async def delete_product_submit(request: Request, product_id: str, db: Session = Depends(get_db), admin: bool = Depends(require_admin)):
+    await csrf.validate_csrf(request)
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
@@ -361,7 +428,6 @@ async def inventory_action_page(request: Request, product_id: str, action_type: 
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
-    # --- اعتبارسنجی action_type ---
     if action_type not in ["IN", "OUT"]:
         raise HTTPException(status_code=400, detail="نوع عملیات نامعتبر است.")
     
@@ -369,17 +435,20 @@ async def inventory_action_page(request: Request, product_id: str, action_type: 
     if not product:
         raise HTTPException(status_code=404, detail="محصول پیدا نشد")
     title = "ورود کالا" if action_type == "IN" else "خروج کالا"
-    return templates.TemplateResponse(request=request, name="inventory_action.html", context={"product": product, "action_type": action_type, "title": title})
+    csrf_token, signed_token = csrf.generate_csrf_tokens()
+    response = templates.TemplateResponse(request=request, name="inventory_action.html", context={"product": product, "action_type": action_type, "title": title, "csrf_token": csrf_token})
+    csrf.set_csrf_cookie(signed_token, response)
+    return response
 
 @app.post("/inventory-action/{product_id}/{action_type}", response_class=HTMLResponse)
 async def inventory_action_submit(
     request: Request, product_id: str, action_type: str, 
     quantity: int = Form(..., gt=0), note: str = Form(None), db: Session = Depends(get_db)
 ):
+    await csrf.validate_csrf(request)
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
-    # --- اعتبارسنجی action_type ---
     if action_type not in ["IN", "OUT"]:
         raise HTTPException(status_code=400, detail="نوع عملیات نامعتبر است.")
     
@@ -420,10 +489,13 @@ async def reports_page(request: Request, start_date: str = "", end_date: str = "
     
     transactions = transactions_query.order_by(Transaction.CreatedAt.desc()).limit(50).all()
     
-    return templates.TemplateResponse(
+    csrf_token, signed_token = csrf.generate_csrf_tokens()
+    response = templates.TemplateResponse(
         request=request, name="reports.html", 
-        context={"low_stock_products": low_stock, "transactions": transactions, "start_date": start_date, "end_date": end_date}
+        context={"low_stock_products": low_stock, "transactions": transactions, "start_date": start_date, "end_date": end_date, "csrf_token": csrf_token}
     )
+    csrf.set_csrf_cookie(signed_token, response)
+    return response
 
 @app.get("/export-low-stock")
 async def export_low_stock(db: Session = Depends(get_db), admin: bool = Depends(require_admin)):
@@ -519,26 +591,37 @@ async def export_transactions_pdf(db: Session = Depends(get_db), admin: bool = D
 async def danger_zone_page(request: Request, admin: bool = Depends(require_admin)):
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
-    return templates.TemplateResponse(request=request, name="danger_zone.html", context={})
+    csrf_token, signed_token = csrf.generate_csrf_tokens()
+    response = templates.TemplateResponse(request=request, name="danger_zone.html", context={"csrf_token": csrf_token})
+    csrf.set_csrf_cookie(signed_token, response)
+    return response
 
 @app.post("/danger-zone/confirm", response_class=HTMLResponse)
 async def danger_zone_confirm(
     request: Request, password: str = Form(...), db: Session = Depends(get_db), admin: bool = Depends(require_admin)
 ):
+    await csrf.validate_csrf(request)
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     user = db.query(User).filter(User.Id == request.session.get("user_id")).first()
     if not user or not pwd_context.verify(password, user.PasswordHash):
-        return templates.TemplateResponse(
+        csrf_token, signed_token = csrf.generate_csrf_tokens()
+        response = templates.TemplateResponse(
             request=request, name="danger_zone.html", 
-            context={"error": "رمز عبور ادمین اشتباه است!"}
+            context={"error": "رمز عبور ادمین اشتباه است!", "csrf_token": csrf_token}
         )
+        csrf.set_csrf_cookie(signed_token, response)
+        return response
     
-    return templates.TemplateResponse(request=request, name="danger_zone_confirm.html", context={})
+    csrf_token, signed_token = csrf.generate_csrf_tokens()
+    response = templates.TemplateResponse(request=request, name="danger_zone_confirm.html", context={"csrf_token": csrf_token})
+    csrf.set_csrf_cookie(signed_token, response)
+    return response
 
 @app.post("/danger-zone/execute")
 async def danger_zone_execute(request: Request, db: Session = Depends(get_db), admin: bool = Depends(require_admin)):
+    await csrf.validate_csrf(request)
     if "user_id" not in request.session:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
