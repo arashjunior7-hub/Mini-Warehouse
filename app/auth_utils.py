@@ -1,4 +1,5 @@
 from fastapi import Request, HTTPException, status, Depends
+from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import User
@@ -37,3 +38,19 @@ def require_admin(request: Request, db: Session = Depends(get_db)):
         )
     
     return True
+
+def require_login_html(request: Request, db: Session = Depends(get_db)):
+    """
+    Dependency برای مسیرهای HTML: اگه کاربر لاگین نباشه یا غیرفعال باشه،
+    به صفحه لاگین ریدایرکت می‌کنه.
+    """
+    user_id = request.session.get("user_id")
+    if not user_id:
+        return None
+    
+    user = db.query(User).filter(User.Id == user_id).first()
+    if not user or not user.IsActive:
+        request.session.clear()
+        return None
+    
+    return user

@@ -7,7 +7,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.database import engine, Base, get_db
 from app.routes import auth, products, inventory, reports
 from app.models import User, Product, Transaction, Category
-from app.auth_utils import require_admin
+from app.auth_utils import require_admin, require_login_html
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.exc import IntegrityError
@@ -40,7 +40,7 @@ secret_key = os.getenv("SECRET_KEY")
 if not secret_key:
     raise ValueError("SECRET_KEY environment variable is not set! Please check your .env file.")
 
-# --- تنظیمات Templates (قبل از CSRF handler) ---
+# --- تنظیمات Templates ---
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
@@ -147,8 +147,8 @@ async def logout(request: Request):
     return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
 
 @app.get("/dashboard", response_class=HTMLResponse)
-async def dashboard_page(request: Request, page: int = 1, search: str = "", db: Session = Depends(get_db)):
-    if "user_id" not in request.session:
+async def dashboard_page(request: Request, page: int = 1, search: str = "", db: Session = Depends(get_db), current_user: User = Depends(require_login_html)):
+    if not current_user:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     low_stock_count = db.query(Product).filter(Product.Quantity < Product.MinStock, Product.IsDeleted == False).count()
@@ -181,12 +181,12 @@ async def dashboard_page(request: Request, page: int = 1, search: str = "", db: 
         request=request, 
         name="dashboard.html", 
         context={
-            "username": request.session.get("username"), 
+            "username": current_user.Username,
             "products": products,
             "page": page,
             "total_pages": total_pages,
             "search": search,
-            "role": request.session.get("role"),
+            "role": current_user.Role,
             "low_stock_count": low_stock_count,
             "chart_labels": chart_labels,
             "chart_data": chart_data,
@@ -197,8 +197,8 @@ async def dashboard_page(request: Request, page: int = 1, search: str = "", db: 
     return response
 
 @app.get("/categories", response_class=HTMLResponse)
-async def categories_page(request: Request, db: Session = Depends(get_db)):
-    if "user_id" not in request.session:
+async def categories_page(request: Request, db: Session = Depends(get_db), current_user: User = Depends(require_login_html)):
+    if not current_user:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     categories = db.query(Category).all()
     csrf_token, signed_token = csrf.generate_csrf_tokens()
@@ -207,9 +207,9 @@ async def categories_page(request: Request, db: Session = Depends(get_db)):
     return response
 
 @app.post("/categories", response_class=HTMLResponse)
-async def add_category_submit(request: Request, name: str = Form(...), description: str = Form(None), db: Session = Depends(get_db)):
+async def add_category_submit(request: Request, name: str = Form(...), description: str = Form(None), db: Session = Depends(get_db), current_user: User = Depends(require_login_html)):
     await csrf.validate_csrf(request)
-    if "user_id" not in request.session:
+    if not current_user:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     new_category = Category(Name=name, Description=description)
@@ -227,8 +227,6 @@ async def add_category_submit(request: Request, name: str = Form(...), descripti
 
 @app.get("/users", response_class=HTMLResponse)
 async def users_page(request: Request, db: Session = Depends(get_db), admin: bool = Depends(require_admin)):
-    if "user_id" not in request.session:
-        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     users = db.query(User).all()
     csrf_token, signed_token = csrf.generate_csrf_tokens()
     response = templates.TemplateResponse(request=request, name="users.html", context={"users": users, "current_user_id": request.session.get("user_id"), "csrf_token": csrf_token})
@@ -237,8 +235,6 @@ async def users_page(request: Request, db: Session = Depends(get_db), admin: boo
 
 @app.get("/add-user", response_class=HTMLResponse)
 async def add_user_page(request: Request, admin: bool = Depends(require_admin)):
-    if "user_id" not in request.session:
-        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     csrf_token, signed_token = csrf.generate_csrf_tokens()
     response = templates.TemplateResponse(request=request, name="add_user.html", context={"csrf_token": csrf_token})
     csrf.set_csrf_cookie(signed_token, response)
@@ -250,8 +246,6 @@ async def add_user_submit(
     role: str = Form(...), db: Session = Depends(get_db), admin: bool = Depends(require_admin)
 ):
     await csrf.validate_csrf(request)
-    if "user_id" not in request.session:
-        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     if role not in ["admin", "staff"]:
         return templates.TemplateResponse(
@@ -277,8 +271,6 @@ async def add_user_submit(
 @app.post("/toggle-user-status/{user_id}")
 async def toggle_user_status(request: Request, user_id: str, db: Session = Depends(get_db), admin: bool = Depends(require_admin)):
     await csrf.validate_csrf(request)
-    if "user_id" not in request.session:
-        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     user = db.query(User).filter(User.Id == user_id).first()
     if not user:
@@ -294,8 +286,6 @@ async def toggle_user_status(request: Request, user_id: str, db: Session = Depen
 @app.post("/delete-user/{user_id}")
 async def delete_user(request: Request, user_id: str, db: Session = Depends(get_db), admin: bool = Depends(require_admin)):
     await csrf.validate_csrf(request)
-    if "user_id" not in request.session:
-        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     user = db.query(User).filter(User.Id == user_id).first()
     if not user:
@@ -316,8 +306,8 @@ async def delete_user(request: Request, user_id: str, db: Session = Depends(get_
     return RedirectResponse(url="/users", status_code=status.HTTP_303_SEE_OTHER)
 
 @app.get("/add-product", response_class=HTMLResponse)
-async def add_product_page(request: Request, db: Session = Depends(get_db)):
-    if "user_id" not in request.session:
+async def add_product_page(request: Request, db: Session = Depends(get_db), current_user: User = Depends(require_login_html)):
+    if not current_user:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     categories = db.query(Category).all()
     csrf_token, signed_token = csrf.generate_csrf_tokens()
@@ -329,10 +319,10 @@ async def add_product_page(request: Request, db: Session = Depends(get_db)):
 async def add_product_submit(
     request: Request, name: str = Form(...), sku: str = Form(None), category_id: str = Form(None), 
     unit: str = Form(...), quantity: int = Form(..., ge=0), min_stock: int = Form(..., ge=0), 
-    location: str = Form(None), db: Session = Depends(get_db)
+    location: str = Form(None), db: Session = Depends(get_db), current_user: User = Depends(require_login_html)
 ):
     await csrf.validate_csrf(request)
-    if "user_id" not in request.session:
+    if not current_user:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     if not sku or sku.strip() == "":
@@ -357,8 +347,8 @@ async def add_product_submit(
     return RedirectResponse(url="/dashboard", status_code=status.HTTP_303_SEE_OTHER)
 
 @app.get("/edit-product/{product_id}", response_class=HTMLResponse)
-async def edit_product_page(request: Request, product_id: str, db: Session = Depends(get_db)):
-    if "user_id" not in request.session:
+async def edit_product_page(request: Request, product_id: str, db: Session = Depends(get_db), current_user: User = Depends(require_login_html)):
+    if not current_user:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     product = db.query(Product).filter(Product.Id == product_id, Product.IsDeleted == False).first()
@@ -375,10 +365,10 @@ async def edit_product_page(request: Request, product_id: str, db: Session = Dep
 async def edit_product_submit(
     request: Request, product_id: str, name: str = Form(...), sku: str = Form(None), 
     category_id: str = Form(None), unit: str = Form(...), min_stock: int = Form(..., ge=0), 
-    location: str = Form(None), db: Session = Depends(get_db)
+    location: str = Form(None), db: Session = Depends(get_db), current_user: User = Depends(require_login_html)
 ):
     await csrf.validate_csrf(request)
-    if "user_id" not in request.session:
+    if not current_user:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     product = db.query(Product).filter(Product.Id == product_id, Product.IsDeleted == False).first()
@@ -409,8 +399,6 @@ async def edit_product_submit(
 @app.post("/delete-product/{product_id}")
 async def delete_product_submit(request: Request, product_id: str, db: Session = Depends(get_db), admin: bool = Depends(require_admin)):
     await csrf.validate_csrf(request)
-    if "user_id" not in request.session:
-        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     product = db.query(Product).filter(Product.Id == product_id, Product.IsDeleted == False).first()
     if not product:
@@ -424,8 +412,8 @@ async def delete_product_submit(request: Request, product_id: str, db: Session =
     return RedirectResponse(url="/dashboard", status_code=status.HTTP_303_SEE_OTHER)
 
 @app.get("/inventory-action/{product_id}/{action_type}", response_class=HTMLResponse)
-async def inventory_action_page(request: Request, product_id: str, action_type: str, db: Session = Depends(get_db)):
-    if "user_id" not in request.session:
+async def inventory_action_page(request: Request, product_id: str, action_type: str, db: Session = Depends(get_db), current_user: User = Depends(require_login_html)):
+    if not current_user:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     if action_type not in ["IN", "OUT"]:
@@ -443,16 +431,18 @@ async def inventory_action_page(request: Request, product_id: str, action_type: 
 @app.post("/inventory-action/{product_id}/{action_type}", response_class=HTMLResponse)
 async def inventory_action_submit(
     request: Request, product_id: str, action_type: str, 
-    quantity: int = Form(..., gt=0), note: str = Form(None), db: Session = Depends(get_db)
+    quantity: int = Form(..., gt=0), note: str = Form(None), db: Session = Depends(get_db), current_user: User = Depends(require_login_html)
 ):
     await csrf.validate_csrf(request)
-    if "user_id" not in request.session:
+    if not current_user:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     if action_type not in ["IN", "OUT"]:
         raise HTTPException(status_code=400, detail="نوع عملیات نامعتبر است.")
     
-    product = db.query(Product).filter(Product.Id == product_id, Product.IsDeleted == False).with_for_update().first()
+    product = db.query(Product).filter(
+        Product.Id == product_id, Product.IsDeleted == False
+    ).with_hint(Product, "WITH (UPDLOCK, HOLDLOCK)").first()
     if not product:
         raise HTTPException(status_code=404, detail="محصول پیدا نشد")
 
@@ -464,14 +454,14 @@ async def inventory_action_submit(
             raise HTTPException(status_code=400, detail="موجودی کافی نیست")
         product.Quantity -= quantity
 
-    new_transaction = Transaction(ProductId=product_id, Type=action_type, Quantity=quantity, Note=note, CreatedBy=request.session["user_id"])
+    new_transaction = Transaction(ProductId=product_id, Type=action_type, Quantity=quantity, Note=note, CreatedBy=current_user.Id)
     db.add(new_transaction)
     db.commit()
     return RedirectResponse(url="/dashboard", status_code=status.HTTP_303_SEE_OTHER)
 
 @app.get("/reports-page", response_class=HTMLResponse)
-async def reports_page(request: Request, start_date: str = "", end_date: str = "", db: Session = Depends(get_db)):
-    if "user_id" not in request.session:
+async def reports_page(request: Request, start_date: str = "", end_date: str = "", db: Session = Depends(get_db), current_user: User = Depends(require_login_html)):
+    if not current_user:
         return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     low_stock = db.query(Product).filter(Product.Quantity < Product.MinStock, Product.IsDeleted == False).all()
@@ -589,8 +579,6 @@ async def export_transactions_pdf(db: Session = Depends(get_db), admin: bool = D
 
 @app.get("/danger-zone", response_class=HTMLResponse)
 async def danger_zone_page(request: Request, admin: bool = Depends(require_admin)):
-    if "user_id" not in request.session:
-        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     csrf_token, signed_token = csrf.generate_csrf_tokens()
     response = templates.TemplateResponse(request=request, name="danger_zone.html", context={"csrf_token": csrf_token})
     csrf.set_csrf_cookie(signed_token, response)
@@ -601,8 +589,6 @@ async def danger_zone_confirm(
     request: Request, password: str = Form(...), db: Session = Depends(get_db), admin: bool = Depends(require_admin)
 ):
     await csrf.validate_csrf(request)
-    if "user_id" not in request.session:
-        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     user = db.query(User).filter(User.Id == request.session.get("user_id")).first()
     if not user or not pwd_context.verify(password, user.PasswordHash):
@@ -622,8 +608,6 @@ async def danger_zone_confirm(
 @app.post("/danger-zone/execute")
 async def danger_zone_execute(request: Request, db: Session = Depends(get_db), admin: bool = Depends(require_admin)):
     await csrf.validate_csrf(request)
-    if "user_id" not in request.session:
-        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
     
     products = db.query(Product).filter(Product.IsDeleted == False).all()
     for p in products:

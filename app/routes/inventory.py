@@ -16,7 +16,9 @@ class InventoryAction(BaseModel):
 
 @router.post("/in")
 def stock_in(action: InventoryAction, db: Session = Depends(get_db), user_id: str = Depends(get_current_user)):
-    product = db.query(Product).filter(Product.Id == action.product_id, Product.IsDeleted == False).with_for_update().first()
+    product = db.query(Product).filter(
+        Product.Id == action.product_id, Product.IsDeleted == False
+    ).with_hint(Product, "WITH (UPDLOCK, HOLDLOCK)").first()
     if not product:
         raise HTTPException(status_code=404, detail="محصول پیدا نشد")
     
@@ -31,7 +33,9 @@ def stock_in(action: InventoryAction, db: Session = Depends(get_db), user_id: st
 
 @router.post("/out")
 def stock_out(action: InventoryAction, db: Session = Depends(get_db), user_id: str = Depends(get_current_user)):
-    product = db.query(Product).filter(Product.Id == action.product_id, Product.IsDeleted == False).with_for_update().first()
+    product = db.query(Product).filter(
+        Product.Id == action.product_id, Product.IsDeleted == False
+    ).with_hint(Product, "WITH (UPDLOCK, HOLDLOCK)").first()
     if not product:
         raise HTTPException(status_code=404, detail="محصول پیدا نشد")
     if product.Quantity < action.quantity:
