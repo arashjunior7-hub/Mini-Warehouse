@@ -35,8 +35,3 @@
 ۱. فایل `.env.example` را کپی کرده و نام آن را به `.env` تغییر دهید:
 ```bash
 cp .env.example .env
-
-
-## License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
